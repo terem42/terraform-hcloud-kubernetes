@@ -1,0 +1,109 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: zfs-backup
+  namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: zfs-backup
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: zfs-backup
+subjects:
+  - kind: ServiceAccount
+    name: zfs-backup
+    namespace: kube-system
+roleRef:
+  kind: ClusterRole
+  name: zfs-backup
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: zfs-backup-s3
+  namespace: kube-system
+type: Opaque
+stringData:
+  access-key: "${s3_access_key}"
+  secret-key: "${s3_secret_key}"
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: zfs-backup
+  namespace: kube-system
+  labels:
+    app: zfs-backup
+spec:
+  selector:
+    matchLabels:
+      app: zfs-backup
+  template:
+    metadata:
+      labels:
+        app: zfs-backup
+    spec:
+      hostPID: true
+      serviceAccountName: zfs-backup
+      nodeSelector:
+        node.kubernetes.io/role: "worker"
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: backup
+          image: "${backup_image}"
+          securityContext:
+            privileged: true
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: ZFS_POOL
+              value: "${zfs_pool_name}"
+            - name: BACKUP_SCHEDULE
+              value: "${backup_schedule}"
+            - name: BACKUP_RETENTION
+              value: "${backup_retention}"
+            - name: BACKUP_COMPRESSION
+              value: "${backup_compression}"
+            - name: S3_ENDPOINT
+              value: "${s3_endpoint}"
+            - name: S3_BUCKET
+              value: "${s3_bucket}"
+            - name: S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: zfs-backup-s3
+                  key: access-key
+            - name: S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: zfs-backup-s3
+                  key: secret-key
+          volumeMounts:
+            - name: dev
+              mountPath: /dev
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+      volumes:
+        - name: dev
+          hostPath:
+            path: /dev

@@ -1,0 +1,138 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: zfs-init
+  namespace: kube-system
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: zfs-init
+  namespace: kube-system
+  labels:
+    app: zfs-init
+spec:
+  selector:
+    matchLabels:
+      app: zfs-init
+  template:
+    metadata:
+      labels:
+        app: zfs-init
+    spec:
+      hostPID: true
+      serviceAccountName: zfs-init
+      nodeSelector:
+        node.kubernetes.io/role: "worker"
+      tolerations:
+        - operator: Exists
+      initContainers:
+        - name: zfs-init
+          image: alpine:3.20
+          securityContext:
+            privileged: true
+          env:
+            - name: ZFS_POOL_NAME
+              value: "${zfs_pool_name}"
+            - name: ZFS_VOLUME_SIZE
+              value: "${zfs_volume_size}"
+            - name: CLUSTER_NAME
+              value: "${cluster_name}"
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: HCLOUD_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hcloud
+                  key: token
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              echo "[zfs-init] Starting on node $NODE_NAME"
+
+              # Helper: run ZFS/zpool commands on the host via nsenter
+              zfs_cmd() { nsenter -t 1 -m -- zfs "$@"; }
+              zpool_cmd() { nsenter -t 1 -m -- zpool "$@"; }
+
+              # Check if pool already exists and is healthy
+              if zpool_cmd status "$ZFS_POOL_NAME" >/dev/null 2>&1; then
+                echo "[zfs-init] Pool '$ZFS_POOL_NAME' already exists and is online"
+                exit 0
+              fi
+
+              # Try to import an existing pool (e.g. after reboot)
+              if zpool_cmd import "$ZFS_POOL_NAME" 2>/dev/null; then
+                echo "[zfs-init] Pool '$ZFS_POOL_NAME' imported successfully"
+                exit 0
+              fi
+
+              # Look for an attached Hetzner Volume
+              DEVICE=$(nsenter -t 1 -m -- sh -c 'ls /dev/disk/by-id/scsi-0HC_Volume_* 2>/dev/null | head -1')
+
+              if [ -z "$DEVICE" ]; then
+                echo "[zfs-init] No Hetzner Volume found — provisioning via API..."
+
+                # Get server ID from metadata
+                SERVER_ID=$(wget -qO- http://169.254.169.254/hetzner/v1/metadata/instance-id)
+                LOCATION=$(wget -qO- http://169.254.169.254/hetzner/v1/metadata/availability-zone)
+
+                # Decode token (stored base64-encoded in the secret)
+                TOKEN=$(echo "$HCLOUD_TOKEN" | base64 -d 2>/dev/null || echo "$HCLOUD_TOKEN")
+
+                # Create volume via Hetzner API
+                RESPONSE=$(wget -qO- \
+                  --header="Authorization: Bearer $TOKEN" \
+                  --header="Content-Type: application/json" \
+                  --post-data="{\"size\":$ZFS_VOLUME_SIZE,\"name\":\"$NODE_NAME-zfs\",\"server\":$SERVER_ID,\"automount\":false,\"format\":\"xfs\",\"location\":\"$LOCATION\",\"labels\":{\"cluster\":\"$CLUSTER_NAME\",\"role\":\"zfs-data\"}}" \
+                  "https://api.hetzner.cloud/v1/volumes")
+
+                VOLUME_ID=$(echo "$RESPONSE" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+
+                if [ -z "$VOLUME_ID" ]; then
+                  echo "[zfs-init] ERROR: Failed to create volume"
+                  echo "$RESPONSE"
+                  exit 1
+                fi
+
+                echo "[zfs-init] Created volume $VOLUME_ID, waiting for device..."
+
+                # Wait for the device to appear (max 60 seconds)
+                for i in $(seq 1 60); do
+                  DEVICE=$(nsenter -t 1 -m -- sh -c "ls /dev/disk/by-id/scsi-0HC_Volume_$VOLUME_ID 2>/dev/null")
+                  if [ -n "$DEVICE" ]; then
+                    break
+                  fi
+                  sleep 1
+                done
+
+                if [ -z "$DEVICE" ]; then
+                  echo "[zfs-init] ERROR: Device for volume $VOLUME_ID did not appear"
+                  exit 1
+                fi
+              fi
+
+              echo "[zfs-init] Creating ZFS pool '$ZFS_POOL_NAME' on $DEVICE"
+              zpool_cmd create -f -m legacy "$ZFS_POOL_NAME" "$DEVICE"
+              echo "[zfs-init] Pool created successfully"
+              zpool_cmd status "$ZFS_POOL_NAME"
+          volumeMounts:
+            - name: dev
+              mountPath: /dev
+      containers:
+        - name: pause
+          image: registry.k8s.io/pause:3.10
+          resources:
+            requests:
+              cpu: 1m
+              memory: 4Mi
+            limits:
+              cpu: 10m
+              memory: 16Mi
+      volumes:
+        - name: dev
+          hostPath:
+            path: /dev

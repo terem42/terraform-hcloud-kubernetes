@@ -29,16 +29,11 @@ locals {
     ]
   )
 
-  talos_image_extentions_longhorn = [
-    "siderolabs/iscsi-tools",
-    "siderolabs/util-linux-tools"
-  ]
-
   talos_image_extensions = distinct(
     concat(
       ["siderolabs/qemu-guest-agent"],
+      ["siderolabs/zfs"],
       var.talos_image_extensions,
-      var.longhorn_enabled ? local.talos_image_extentions_longhorn : []
     )
   )
 }

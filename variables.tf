@@ -660,10 +660,9 @@ variable "talos_kubelet_extra_mounts" {
   validation {
     condition = (
       length(var.talos_kubelet_extra_mounts) ==
-      length(toset([for mount in var.talos_kubelet_extra_mounts : coalesce(mount.destination, mount.source)])) &&
-      (!var.longhorn_enabled || !contains([for mount in var.talos_kubelet_extra_mounts : coalesce(mount.destination, mount.source)], "/var/lib/longhorn"))
+      length(toset([for mount in var.talos_kubelet_extra_mounts : coalesce(mount.destination, mount.source)]))
     )
-    error_message = "Each destination in talos_kubelet_extra_mounts must be unique and cannot include the Longhorn default data path if Longhorn is enabled."
+    error_message = "Each destination in talos_kubelet_extra_mounts must be unique."
   }
 }
 
@@ -1388,106 +1387,136 @@ variable "hcloud_ccm_network_routes_enabled" {
 }
 
 
-# Hetzner Cloud Container Storage Interface (CSI)
-variable "hcloud_csi_helm_repository" {
-  type        = string
-  default     = "https://charts.hetzner.cloud"
-  description = "URL of the Helm repository where the Hcloud CSI chart is located."
-}
-
-variable "hcloud_csi_helm_chart" {
-  type        = string
-  default     = "hcloud-csi"
-  description = "Name of the Helm chart used for deploying Hcloud CSI."
-}
-
-variable "hcloud_csi_helm_version" {
-  type        = string
-  default     = "2.20.0"
-  description = "Version of the Hcloud CSI Helm chart to deploy."
-}
-
-variable "hcloud_csi_helm_values" {
-  type        = any
-  default     = {}
-  description = "Custom Helm values for the Hcloud CSI chart deployment. These values will merge with and will override the default values provided by the Hcloud CSI Helm chart."
-}
-
-variable "hcloud_csi_enabled" {
-  type        = bool
-  default     = true
-  description = "Enables the Hetzner Container Storage Interface (CSI)."
-}
-
-variable "hcloud_csi_encryption_passphrase" {
-  type        = string
-  default     = null
-  description = "Passphrase for encrypting volumes created by the Hcloud CSI driver. If not provided, a random passphrase will be generated. The passphrase must be 8-512 characters long and contain only printable 7-bit ASCII characters."
-  sensitive   = true
+# ZFS Storage
+variable "zfs_volume_size_gb" {
+  type        = number
+  default     = 50
+  description = "Size in GB of the Hetzner Cloud Volume attached to each worker for ZFS pool."
 
   validation {
-    condition     = var.hcloud_csi_encryption_passphrase == null || can(regex("^[ -~]{8,512}$", var.hcloud_csi_encryption_passphrase))
-    error_message = "The passphrase must be 8-512 characters long and contain only printable 7-bit ASCII characters (character codes 32-126)."
+    condition     = var.zfs_volume_size_gb >= 10 && var.zfs_volume_size_gb <= 10000
+    error_message = "Volume size must be between 10 and 10000 GB."
   }
 }
 
-variable "hcloud_csi_storage_classes" {
-  description = "User defined Hcloud CSI storage classes"
-  type = list(object({
-    name                = string
-    encrypted           = bool
-    reclaimPolicy       = optional(string, "Delete")
-    defaultStorageClass = optional(bool, false)
-    extraParameters     = optional(map(string), {})
-  }))
-  default = [
-    { name = "hcloud-volumes-encrypted", encrypted = true, defaultStorageClass = true },
-    { name = "hcloud-volumes", encrypted = false, defaultStorageClass = false }
-  ]
-}
-
-variable "hcloud_csi_volume_extra_labels" {
-  type        = map(string)
-  default     = {}
-  description = "Specifies default labels to apply to all newly created volumes. The value must be a map in the format key: value."
-}
-
-
-# Longhorn
-variable "longhorn_helm_repository" {
+variable "zfs_pool_name" {
   type        = string
-  default     = "https://charts.longhorn.io"
-  description = "URL of the Helm repository where the Longhorn chart is located."
+  default     = "zfspool"
+  description = "Name of the ZFS pool created on each worker's attached volume."
 }
 
-variable "longhorn_helm_chart" {
+variable "zfs_compression" {
   type        = string
-  default     = "longhorn"
-  description = "Name of the Helm chart used for deploying Longhorn."
+  default     = "lz4"
+  description = "ZFS compression algorithm for the default StorageClass."
+
+  validation {
+    condition     = contains(["lz4", "gzip", "zstd", "off"], var.zfs_compression)
+    error_message = "Compression must be one of: lz4, gzip, zstd, off."
+  }
 }
 
-variable "longhorn_helm_version" {
+variable "zfs_arc_max_bytes" {
+  type        = number
+  default     = 268435456 # 256 MB
+  description = "Maximum ZFS ARC cache size in bytes."
+}
+
+
+# OpenEBS ZFS LocalPV
+variable "openebs_helm_repository" {
   type        = string
-  default     = "1.11.1"
-  description = "Version of the Longhorn Helm chart to deploy."
+  default     = "https://openebs.github.io/openebs"
+  description = "URL of the Helm repository where the OpenEBS chart is located."
 }
 
-variable "longhorn_helm_values" {
+variable "openebs_helm_chart" {
+  type        = string
+  default     = "openebs"
+  description = "Name of the Helm chart used for deploying OpenEBS."
+}
+
+variable "openebs_helm_version" {
+  type        = string
+  default     = "4.2.0"
+  description = "Version of the OpenEBS Helm chart to deploy."
+}
+
+variable "openebs_helm_values" {
   type        = any
   default     = {}
-  description = "Custom Helm values for the Longhorn chart deployment. These values will merge with and will override the default values provided by the Longhorn Helm chart."
+  description = "Custom Helm values for the OpenEBS chart deployment."
 }
 
-variable "longhorn_enabled" {
-  type        = bool
-  default     = false
-  description = "Enable or disable Longhorn integration"
+
+# CSI Snapshot Controller
+variable "csi_snapshot_controller_version" {
+  type        = string
+  default     = "v8.0.0"
+  description = "Version of the external-snapshotter to deploy for CSI snapshot support."
 }
 
-variable "longhorn_default_storage_class" {
+
+# ZFS Backup to S3
+variable "zfs_backup_enabled" {
   type        = bool
   default     = false
-  description = "Set Longhorn as the default storage class."
+  description = "Enable ZFS backup DaemonSet that streams snapshots to S3-compatible storage."
+}
+
+variable "zfs_backup_schedule" {
+  type        = string
+  default     = "0 2 * * *"
+  description = "Default cron schedule for ZFS backups. Can be overridden per PVC via annotations."
+}
+
+variable "zfs_backup_retention_count" {
+  type        = number
+  default     = 7
+  description = "Default number of backup snapshots to retain per dataset."
+}
+
+variable "zfs_backup_compression" {
+  type        = string
+  default     = "gzip"
+  description = "Compression for backup stream."
+
+  validation {
+    condition     = contains(["gzip", "zstd"], var.zfs_backup_compression)
+    error_message = "Backup compression must be 'gzip' or 'zstd'."
+  }
+}
+
+variable "zfs_backup_s3_endpoint" {
+  type        = string
+  default     = ""
+  description = "S3 endpoint URL (e.g. https://fsn1.your-objectstorage.com for Hetzner Object Storage)."
+}
+
+variable "zfs_backup_s3_bucket" {
+  type        = string
+  default     = "zfs-backups"
+  description = "S3 bucket name for ZFS backups."
+}
+
+variable "zfs_backup_s3_access_key" {
+  type        = string
+  default     = ""
+  description = "S3 access key for ZFS backup storage."
+  sensitive   = true
+}
+
+variable "zfs_backup_s3_secret_key" {
+  type        = string
+  default     = ""
+  description = "S3 secret key for ZFS backup storage."
+  sensitive   = true
+}
+
+variable "zfs_backup_image" {
+  type        = string
+  default     = "ghcr.io/hcloud-k8s/zfs-backup:v1"
+  description = "Container image for the ZFS backup DaemonSet."
 }
 
 
@@ -1696,7 +1725,7 @@ variable "cilium_hubble_ui_enabled" {
 variable "metrics_server_helm_repository" {
   type        = string
   default     = "https://kubernetes-sigs.github.io/metrics-server"
-  description = "URL of the Helm repository where the Longhorn chart is located."
+  description = "URL of the Helm repository where the Metrics Server chart is located."
 }
 
 variable "metrics_server_helm_chart" {

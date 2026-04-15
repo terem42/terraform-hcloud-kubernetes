@@ -128,6 +128,28 @@ resource "hcloud_server" "worker" {
   }
 }
 
+# ZFS Cloud Volumes for Workers
+resource "hcloud_volume" "worker_zfs" {
+  for_each = { for k, v in hcloud_server.worker : k => v }
+
+  name              = "${each.key}-zfs"
+  size              = var.zfs_volume_size_gb
+  location          = each.value.location
+  delete_protection = var.cluster_delete_protection
+
+  labels = {
+    cluster = var.cluster_name
+    role    = "zfs-data"
+  }
+}
+
+resource "hcloud_volume_attachment" "worker_zfs" {
+  for_each  = hcloud_volume.worker_zfs
+  volume_id = each.value.id
+  server_id = hcloud_server.worker[each.key].id
+  automount = false
+}
+
 locals {
   # IPv4 private (RFC1918)
   ipv4_private_pattern = "^(10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[0-1])\\.)"

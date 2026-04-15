@@ -1,0 +1,41 @@
+# ─── Cluster ──────────────────────────────────────────
+cluster_name = "my-cluster"
+hcloud_token = "your-hetzner-api-token"
+
+# ─── Node Pools ───────────────────────────────────────
+control_plane_nodepools = [
+  {
+    name        = "cp"
+    server_type = "cx22"
+    location    = "fsn1"
+    count       = 3
+  }
+]
+
+worker_nodepools = [
+  {
+    name        = "worker"
+    server_type = "cx32"
+    location    = "fsn1"
+    count       = 2
+  }
+]
+
+# ─── ZFS Storage ──────────────────────────────────────
+# Each worker gets a Hetzner Cloud Volume for ZFS pool
+zfs_volume_size_gb = 50
+zfs_pool_name      = "zfspool"
+zfs_compression    = "lz4"
+zfs_arc_max_bytes  = 268435456 # 256 MB (tune for your RAM)
+
+# ─── ZFS Backup to S3 (optional) ─────────────────────
+# Enable to stream ZFS snapshots to Hetzner Object Storage
+# Only PVCs annotated with zfs-backup/enabled: "true" are backed up
+zfs_backup_enabled         = false
+# zfs_backup_s3_endpoint   = "https://fsn1.your-objectstorage.com"
+# zfs_backup_s3_bucket     = "zfs-backups"
+# zfs_backup_s3_access_key = "your-s3-access-key"
+# zfs_backup_s3_secret_key = "your-s3-secret-key"
+# zfs_backup_schedule      = "0 2 * * *"    # daily at 2 AM
+# zfs_backup_retention_count = 7             # keep 7 snapshots
+# zfs_backup_compression   = "gzip"          # or "zstd"
